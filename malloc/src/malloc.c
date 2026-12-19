@@ -1,6 +1,7 @@
 #include "malloc.h"
 
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 
@@ -43,16 +44,42 @@ __attribute__((visibility("default"))) void *malloc(size_t size)
     struct page *current_page = page_list;
     while (current_page)
     {
-        size_t total = total_blocks_size(current_page->blocks);
-        if (current_page->size
-            >= total + aligned_size + sizeof(struct mem_block))
+        /*
+         * The new block is placed physically after the last live block,
+         * so the fit test must use that physical end offset. Summing the
+         * live block sizes (total_blocks_size) undercounts after a
+         * non-terminal block is freed: the freed bytes are subtracted
+         * even though the new block still goes at the end of the page,
+         * which let malloc write past the end of the mmap'ed page.
+         */
+        struct mem_block *last = NULL;
+        size_t used = sizeof(struct page);
+        struct mem_block *block = current_page->blocks;
+        while (block)
         {
-            struct mem_block *temp = current_page->blocks;
-            struct mem_block *new_block = shift(temp + 1, temp->size);
+            size_t end = (size_t)((char *)(block + 1)
+                                  - (char *)current_page)
+                + block->size;
+            if (end >= used)
+            {
+                used = end;
+                last = block;
+            }
+            block = block->next;
+        }
+
+        if (used + sizeof(struct mem_block) <= current_page->size
+            && aligned_size
+                <= current_page->size - used - sizeof(struct mem_block))
+        {
+            struct mem_block *new_block = last
+                ? shift(last + 1, last->size)
+                : (struct mem_block *)(current_page + 1);
 
             new_block->size = aligned_size;
-            current_page->blocks->prev = new_block;
             new_block->next = current_page->blocks;
+            if (new_block->next)
+                new_block->next->prev = new_block;
             new_block->prev = NULL;
             current_page->blocks = new_block;
             return new_block + 1;
