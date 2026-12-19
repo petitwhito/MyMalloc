@@ -1,6 +1,7 @@
 #include "utils.h"
 
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -14,13 +15,35 @@ void *page_begin(void *ptr, size_t page_size)
     return n + (page_mask & page_start);
 }
 
+/*
+ * Round size + page header up to a whole number of pages.
+ * Returns 0 on overflow. The previous loop added one page at a time,
+ * which for a huge (but non-overflowing) request iterated billions of
+ * times before mmap could fail, and size += sizeof(struct page) could
+ * wrap around to a small mapping.
+ */
+static size_t rounded_page_size(size_t size)
+{
+    long page_size_long = sysconf(_SC_PAGESIZE);
+    if (page_size_long <= 0)
+        return 0;
+    size_t page_size = (size_t)page_size_long;
+
+    if (size > SIZE_MAX - sizeof(struct page))
+        return 0;
+    size_t total = size + sizeof(struct page);
+
+    size_t pages = total / page_size + (total % page_size != 0);
+    if (pages > SIZE_MAX / page_size)
+        return 0;
+    return pages * page_size;
+}
+
 void *my_get_page(size_t size)
 {
-    size_t page_size = sysconf(_SC_PAGESIZE);
-    size_t new_size = page_size;
-    size += sizeof(struct page);
-    while (size > new_size)
-        new_size += page_size;
+    size_t new_size = rounded_page_size(size);
+    if (!new_size)
+        return NULL;
 
     void *addr = mmap(NULL, new_size, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -33,13 +56,7 @@ void *my_get_page(size_t size)
 
 size_t my_get_page_size(size_t size)
 {
-    size_t page_size = sysconf(_SC_PAGESIZE);
-    size_t new_size = page_size;
-    size += sizeof(struct page);
-    while (size > new_size)
-        new_size += page_size;
-
-    return new_size;
+    return rounded_page_size(size);
 }
 
 size_t align(size_t size)

@@ -1,6 +1,8 @@
 #include "malloc.h"
 
 #include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 
@@ -39,6 +41,18 @@ __attribute__((visibility("default"))) void *malloc(size_t size)
 #endif /* DEBUG */
 {
     size_t aligned_size = align(size);
+
+    /*
+     * align() returns 0 when rounding up overflows size_t, so a huge
+     * request used to allocate a tiny block and return it as success
+     * (my_malloc(SIZE_MAX) returned non-NULL). Reject it, and any size
+     * whose block/page headers would overflow the page-size arithmetic.
+     */
+    if (size != 0 && aligned_size == 0)
+        return NULL;
+    if (aligned_size
+        > SIZE_MAX - sizeof(struct mem_block) - sizeof(struct page))
+        return NULL;
 
     struct page *current_page = page_list;
     while (current_page)
